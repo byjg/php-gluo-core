@@ -1,8 +1,5 @@
 # Changelog - Version 7.0
 
-> **Status: in development.** This document tracks changes landing on the `7.0` branch.
-> Nothing here is released yet, and the contents may still change.
-
 ## Breaking Changes
 
 - `BaseUser` hashes passwords with bcrypt (byjg/authuser's `PasswordBcryptMapper`) instead of
@@ -36,7 +33,8 @@
   thrown away on every deploy (e.g. a fresh container); on a cache that outlives the deploy
   (a shared memcached/Redis, a persistent volume) the new release kept loading the previous
   release's container. Where the cache lives now is the project's decision, in
-  `config/ConfigBootstrap.php`; the starter template already does it. To keep the previous
+  `config/ConfigBootstrap.php`; the starter template already does it, with byjg/cache-engine's
+  `PhpFileCacheEngine('config')` (PHP files that OPcache keeps in memory). To keep the previous
   behaviour in an existing project:
 
   ```php
@@ -80,14 +78,32 @@
   for the routes (~390 us) nor for the request validation (~160 us), nor builds the dispatcher. `openapi:check`
   (and `gluo test`) reports a missing or out-of-date compiled file. The routes are compiled from
   `getOpenApiRouteList()` (the JSON-clean output processor by default) and written to `getGeneratedPath()`: override
-  them in the project's `Scripts`.
+  them in the project's `Scripts`. A project reads them by binding them in `config/dev/03-api.php` (the starter
+  does):
+
+  ```php
+  RouteListInterface::class => DI::bind(CompiledRouteList::class)
+      ->withConstructorArgs([__DIR__ . '/../../generated/routes.php'])
+      ->toSingleton(),
+
+  Schema::class => DI::bind(Schema::class)
+      ->withFactoryMethod('fromFile', [__DIR__ . '/../../generated/openapi.php'])
+      ->toSingleton(),
+  ```
+
+- `php gluo openapi:check` generates the spec in memory and compares it with the committed `openapi.json`,
+  instead of comparing file dates (git rewrites them on checkout). When they differ it lists what drifted, by
+  endpoint and schema (`changed  GET /note/{id}`, `added    schema Note`), and exits 1; `php gluo test` stops
+  before PHPUnit. The check is `BaseScripts::runCheckOpenApi()`: a project's `Scripts` no longer implements it.
 
 - `ByJG\Gluo\Http\Application`: the HTTP entry point of a Gluo application, what `public/app.php`
-  did itself. It gets the `Server` and the `OpenApiRouteList` from the container, and `handle()`
+  did itself. It gets the `Server` and the routes (`RouteListInterface`) from the container, and `handle()`
   serves one request: `handle()` alone handles the request PHP's globals describe, as before, and
   `handle($psr7Request)` a PSR-7 request (byjg/restserver's `Server::withRequestObject()`),
   rendering RestServer's HTTP errors itself. A persistent worker (RoadRunner, Swoole, a CLI worker)
-  gets the `Application` once and calls `handle()` for each request. A project binds it in
+  gets the `Application` once and calls `handle()` for each request. After each request `handle()`
+  resets `JwtContext` and the payload of `#[ValidateRequest]` (new `ValidateRequest::reset()`), so the
+  next request does not read the previous one's user or payload. A project binds it in
   `config/dev/03-api.php`:
 
   ```php
@@ -138,7 +154,7 @@
   |---|---|
   | `php gluo migrate:update` (`create`, `version`, `reset`, `up`, `down`) | `composer migrate -- update` |
   | `php gluo codegen:all --table=x` (`model`, `repository`, `service`, `controller`, `test`) | `composer codegen -- --table=x all` |
-  | `php gluo openapi`, `php gluo openapi:check` | `composer openapi`, `composer openapi:check` |
+  | `php gluo openapi`, `php gluo openapi:check` | `composer openapi` (`openapi:check` is new) |
   | `php gluo terminal` | `composer terminal` |
   | `php gluo test` (`openapi:check`, then PHPUnit with the arguments passed through) | `composer test` |
 
@@ -220,9 +236,17 @@
   `POST` body, so an empty string is refused like a missing value, as Laravel's `required`
   and Symfony's `NotBlank` do. New template variable: `openapi_min_length`.
 - **codegen: a test that reaches the server.** The generated test has
-  `testInvalidPayloadIsRejectedByTheServer`: a `PUT` without the primary key, a `POST`
-  without the required fields and an empty value for each `minLength` column, sent without
+  `testInvalidPayloadIsRejectedByTheServer`: a `POST` and a `PUT` with the primary key in the body,
+  both without the required fields, and both with an empty value for each `minLength` column, sent without
   the OpenAPI spec on the client side so they reach `#[ValidateRequest]`, expecting 400.
+
+- **Opt-in token revocation: `JWT_VERIFY_TOKEN_HASH`.** At login and refresh `UsersService` stores
+  `sha1()` of the token in the user's `TOKEN_HASH` property, but nothing checked it, so a token stayed
+  valid until it expired, even after a new login. With the config key `JWT_VERIFY_TOKEN_HASH=true`,
+  `RequireAuthenticated` and `RequireRole` load the user and accept only the last token issued
+  (`JwtContext::verifyTokenHash()`): a new login or a refresh revokes the previous token, and clearing
+  `TOKEN_HASH` logs the user out. It costs one user read per authenticated request. Off by default:
+  nothing changes for an existing project.
 
 ## Bug Fixes
 
@@ -316,7 +340,7 @@
 - `byjg/anydataset-db` is now `^7.0`.
 - `byjg/authuser` is now `^7.0`.
 - `byjg/cache-engine` is now `^7.0`.
-- `byjg/config` is now `^7.0`.
+- `byjg/config` is now `^7.0` (`Config::isInitialized()` is used by the token-hash check).
 - `byjg/jinja-php` is now `^7.0`.
 - `byjg/mailwrapper` is now `^7.0`.
 - `byjg/micro-orm` is now `^7.0`.
@@ -325,9 +349,6 @@
 - `byjg/scriptify` `^7.0` is a new requirement: the launcher runs project commands through it.
 - `byjg/serializer` is now `^7.0`.
 - `byjg/swagger-test` is now `^7.0`.
-
-While 7.0 is unreleased these resolve to `7.0.x-dev` from each component's
-`7.0` branch, via `minimum-stability: dev` with `prefer-stable: true`.
 
 ## Toolchain
 

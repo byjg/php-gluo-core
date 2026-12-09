@@ -15,6 +15,7 @@ class RequireAuthenticated extends \ByJG\RestServer\Attributes\RequireAuthentica
     public function processBefore(HttpResponse $response, HttpRequest $request): void
     {
         parent::processBefore($response, $request);
+        JwtContext::verifyTokenHash($request);
         JwtContext::setRequest($request);
     }
 }
