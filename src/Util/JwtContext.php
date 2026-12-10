@@ -23,6 +23,15 @@ use ReflectionException;
 
 class JwtContext
 {
+    /**
+     * Config key (bool, default false): when true, RequireAuthenticated and RequireRole accept a token only if it is
+     * the last one issued to the user, i.e. sha1(token) equals the user's TOKEN_HASH property set at login.
+     */
+    public const string VERIFY_TOKEN_HASH = 'JWT_VERIFY_TOKEN_HASH';
+
+    /** The user property where UsersService stores sha1() of the last token issued */
+    public const string TOKEN_HASH_PROPERTY = 'TOKEN_HASH';
+
     protected static ?HttpRequest $request;
 
     protected static ?UserModel $user = null;
@@ -104,6 +113,44 @@ class JwtContext
         $jwt = Config::get(JwtWrapper::class);
         $jwtData = $jwt->createJwtData($properties, 60 * 60 * 24 * 7);
         return $jwt->generateToken($jwtData);
+    }
+
+    /**
+     * When the JWT_VERIFY_TOKEN_HASH config key is true, rejects a token that is not the last one issued to its user:
+     * a newer login or refresh, or a cleared TOKEN_HASH property, revokes it. Costs one user read per request.
+     * Does nothing when the key is absent or false (the default): the token is valid until it expires.
+     *
+     * @throws Error401Exception
+     * @throws ConfigException
+     * @throws ContainerExceptionInterface
+     * @throws DependencyInjectionException
+     * @throws InvalidArgumentException
+     * @throws KeyNotFoundException
+     * @throws NotFoundExceptionInterface
+     * @throws ReflectionException
+     * @throws RunTimeException
+     */
+    public static function verifyTokenHash(HttpRequest $request): void
+    {
+        if (!Config::isInitialized()
+            || !Config::has(self::VERIFY_TOKEN_HASH)
+            || !filter_var(Config::get(self::VERIFY_TOKEN_HASH), FILTER_VALIDATE_BOOLEAN)
+        ) {
+            return;
+        }
+
+        $bearer = (string)(sscanf($request->headerString('Authorization') ?? '', 'Bearer %s')[0] ?? '');
+        $userId = ((array)$request->attribute("jwt.data"))[UserField::Userid->value] ?? null;
+        if ($bearer === '' || empty($userId)) {
+            throw new Error401Exception('Token has been revoked');
+        }
+
+        /** @var UsersService $usersService */
+        $usersService = Config::get(UsersService::class);
+        $stored = $usersService->getById($userId)?->get(self::TOKEN_HASH_PROPERTY);
+        if (!is_string($stored) || !hash_equals($stored, sha1($bearer))) {
+            throw new Error401Exception('Token has been revoked');
+        }
     }
 
     public static function setRequest(HttpRequest $request): void
